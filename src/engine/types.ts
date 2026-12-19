@@ -58,6 +58,18 @@ export interface LayerConfig {
   acrossSlope: 'auto' | 'fewest';
 }
 
+/** One row of pillars. Anything left unset is worked out evenly from the rows around it. */
+export interface RowSpec {
+  /** Height of the pillar tops above ground (ft). */
+  above?: number;
+  /** In-ground depth for this row (ft). */
+  inGround?: number;
+  /** Distance from the previous row (ft). */
+  gap?: number;
+  /** Number of pillars in this row. */
+  pillars?: number;
+}
+
 export type EdgeTreatment = 'wrap' | 'cut' | 'overlap';
 
 export interface Settings {
@@ -68,8 +80,13 @@ export interface Settings {
   centreRowPos: number;
   /** Lean-to: height on the wall where the roof is fixed. */
   wallHeight: number;
-  /** Stock size id of the pillar used in each pillar row (A, B, C). */
-  rowPillars: string[];
+  /** Pillar rows from the front (A) to the back. See RowSpec. */
+  rows: RowSpec[];
+  /** true: the number of rows follows the width (rows ~10 ft apart) until the shopkeeper sets it. */
+  rowsAuto: boolean;
+  /** Old designs: pillar size per row (A, B, C). Converted to `rows` when loaded. */
+  rowPillars?: string[];
+  /** How deep pillars go into the ground, unless a row sets its own. */
   inGroundDepth: number;
 
   spacingMode: 'spacing' | 'count';
@@ -243,5 +260,29 @@ export interface EngineResult {
     secondaryLines: number;
     /** Lines that have binding bamboo (per slope). */
     bindingLines: number;
+    /** Each pillar row as built. */
+    rows: RowInfo[];
+    /** Index of the ridge row (V roof), -1 otherwise. */
+    ridgeRow: number;
   };
+}
+
+export interface RowInfo {
+  letter: string;
+  z: number;
+  gap: number;
+  gapSet: boolean;
+  above: number;
+  aboveSet: boolean;
+  /** Wanted in-ground depth, and the depth it really gets with the chosen pillar. */
+  inGroundWanted: number;
+  inGround: number;
+  stockId: string;
+  stockLength: number;
+  /** No pillar in stock is long enough. */
+  short: boolean;
+  pillars: number;
+  pillarsSet: boolean;
+  wall: boolean;
+  key: boolean;
 }

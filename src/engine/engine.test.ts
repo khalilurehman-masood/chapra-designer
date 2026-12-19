@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { defaultCatalogue, newDesign } from './catalogue';
+import { defaultCatalogue, migrateDesign, newDesign } from './catalogue';
+import { autoRowCount, defaultRows, normalizeRows, pickPillar, resizeRows, rowLayout } from './rows';
 import { planAlong, planSheets } from './cover';
 import { generate, pickEven } from './generate';
 import { cutStock, planRun } from './linear';
@@ -212,7 +213,7 @@ describe('whole design', () => {
     for (const t of ['single', 'leanto'] as const) {
       const d = newDesign();
       d.settings.template = t;
-      d.settings.rowPillars = t === 'single' ? ['pw12', 'pw10', 'pw8'] : ['', 'pw10', 'pw8'];
+      d.settings.rows = defaultRows(t, 3);
       const r = generate(d, defaultCatalogue());
       expect(r.materialTotal).toBeGreaterThan(0);
       if (t === 'leanto') expect(r.pillars.every((p) => p.row > 0)).toBe(true);
@@ -247,6 +248,91 @@ describe('binding lines', () => {
     expect(runs(all)).toBe(all.info.secondaryLines * all.info.slopeLengths.length);
     const cost = (r: typeof all) => r.lines.filter((l) => l.layer === 'binding').reduce((a, l) => a + l.cost, 0);
     expect(cost(fewer)).toBeLessThan(cost(all));
+  });
+});
+
+describe('pillar rows', () => {
+  const cat = defaultCatalogue();
+  const wood = cat.varieties.find((v) => v.id === 'pillar-wood')!;
+  it('adds rows as the width grows (pairs for V)', () => {
+    expect(autoRowCount('v', 20, 0.5)).toBe(3);
+    expect(autoRowCount('v', 21, 0.5)).toBe(5);
+    expect(autoRowCount('v', 40, 0.5)).toBe(5);
+    expect(autoRowCount('v', 41, 0.5)).toBe(7);
+    expect(autoRowCount('single', 20, 0.5)).toBe(3);
+    expect(autoRowCount('single', 25, 0.5)).toBe(4);
+    expect(autoRowCount('leanto', 10, 0.5)).toBe(2);
+  });
+  it('keeps V rows odd and the ends and ridge when resizing', () => {
+    const d = newDesign();
+    d.settings.rows[1].above = 11;
+    d.settings.rowsAuto = false;
+    d.settings.rows = resizeRows('v', d.settings.rows, 4);
+    d.settings.rows = normalizeRows(d.settings);
+    expect(d.settings.rows.length).toBe(5);
+    expect(d.settings.rows[2].above).toBe(11);
+    expect(d.settings.rows[0].above).toBe(8);
+  });
+  it('puts rows in between on a straight slope, and keeps a height set by hand', () => {
+    const s = newDesign().settings;
+    s.width = 40;
+    s.rows = normalizeRows(s); // 5 rows: 8, ?, 10, ?, 8
+    let l = rowLayout(s, s.rows);
+    expect(l.z).toEqual([0, 10, 20, 30, 40]);
+    expect(l.above).toEqual([8, 9, 10, 9, 8]);
+    s.rows[1].above = 9.5;
+    l = rowLayout(s, s.rows);
+    expect(l.above).toEqual([8, 9.5, 10, 9, 8]);
+  });
+  it('re-divides the other gaps when one is set, keeping the ridge in place', () => {
+    const s = newDesign().settings;
+    s.width = 40;
+    s.rows = normalizeRows(s);
+    s.rows[1].gap = 6;
+    const l = rowLayout(s, s.rows);
+    expect(l.z).toEqual([0, 6, 20, 30, 40]);
+    s.rowsAuto = false;
+    s.rows = resizeRows('v', s.rows, 7);
+    const l7 = rowLayout(s, s.rows);
+    expect(l7.z[3]).toBe(20);
+    expect(l7.gap.slice(1, 4).every((g) => Math.abs(g - 20 / 3) < 0.01)).toBe(true);
+  });
+  it('picks the shortest pillar that covers above + in ground, extra goes in the ground', () => {
+    expect(pickPillar(wood, 10, 2).size?.a).toBe(12);
+    expect(pickPillar(wood, 8, 2).size?.a).toBe(10);
+    const p = pickPillar(wood, 9, 2); // needs 11 ft, only 12 ft → 3 ft in the ground
+    expect(p.size?.a).toBe(12);
+    expect(p.inGround).toBe(3);
+    const with11 = { ...wood, sizes: [...wood.sizes, { id: 'pw11', a: 11, rate: 1700 }] };
+    expect(pickPillar(with11, 10, 1).size?.a).toBe(11);
+    const tall = pickPillar(wood, 12, 2);
+    expect(tall.short).toBe(true);
+    expect(tall.size?.a).toBe(12);
+  });
+  it('builds a 5-row V with fewer pillars in the middle row', () => {
+    const d = newDesign();
+    d.settings.width = 40;
+    d.settings.rows = normalizeRows(d.settings);
+    d.settings.rows[2].pillars = 3;
+    const r = generate(d, cat);
+    expect(r.info.rows.length).toBe(5);
+    expect(r.info.ridgeRow).toBe(2);
+    expect(r.pillars.filter((p) => p.row === 2).length).toBe(3);
+    expect(r.pillars.filter((p) => p.row === 0).length).toBe(r.info.bays + 1);
+    expect(r.rods.filter((x) => x.layer === 'primary').length).toBeGreaterThanOrEqual(5);
+    // Rows at 9 ft above with 2 ft in the ground need 11 ft: the 12 ft pillar, 3 ft buried.
+    expect(r.info.rows[1].stockLength).toBe(12);
+    expect(r.info.rows[1].inGround).toBe(3);
+    expect(r.materialTotal).toBeGreaterThan(generate(newDesign(), cat).materialTotal);
+  });
+  it('converts an old 3-row design to the same roof', () => {
+    const old = newDesign() as any;
+    delete old.settings.rows;
+    delete old.settings.rowsAuto;
+    old.settings.rowPillars = ['pw10', 'pw12', 'pw10'];
+    const d = migrateDesign(old);
+    expect(d.settings.rows.map((r) => r.above)).toEqual([8, 10, 8]);
+    expect(generate(d, cat).materialTotal).toBe(generate(newDesign(), cat).materialTotal);
   });
 });
 

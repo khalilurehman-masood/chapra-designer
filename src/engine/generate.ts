@@ -4,6 +4,7 @@
 import { findSize, findVariety, sizeLabel } from './catalogue';
 import { planSheets, planStrips, type Limits, type MatItem } from './cover';
 import { cutStock, planRun, round2, type LinearStock } from './linear';
+import { isKeyRow, normalizeRows, pickPillar, rowLayout } from './rows';
 import type {
   Catalogue,
   CoverLayerKey,
@@ -16,6 +17,7 @@ import type {
   LayerKey,
   LayerPlan,
   PillarInfo,
+  RowInfo,
   Quad,
   Rod,
   SpacingSuggestion,
@@ -24,7 +26,7 @@ import type {
   Warning,
 } from './types';
 
-export const ROW_LETTERS = ['A', 'B', 'C', 'D', 'E'];
+export const ROW_LETTERS = 'ABCDEFGHIJKLM'.split('');
 const R_PILLAR = 0.28;
 const R_PRIMARY = 0.16;
 const R_SECONDARY = 0.11;
@@ -109,7 +111,6 @@ export function generate(design: Design, cat: Catalogue): EngineResult {
   const leftOf = (z: StockSize) => limitOf(z) - (used.get(z.id) ?? 0);
 
   const L = Math.max(1, s.length);
-  const W = Math.max(1, s.width);
 
   // ---------- Pillar positions along the length ----------
   let xs: number[];
@@ -140,17 +141,43 @@ export function generate(design: Design, cat: Catalogue): EngineResult {
 
   // ---------- Rows and cross-section profile ----------
   const pillarVariety = findVariety(cat, s.layers.pillars.varietyId);
-  const rowZ = s.template === 'v' ? [0, W * Math.min(0.9, Math.max(0.1, s.centreRowPos)), W] : [0, W / 2, W];
+  const rowSpecs = normalizeRows(s);
+  const nRows = rowSpecs.length;
+  const layout = rowLayout(s, rowSpecs);
+  const rowZ = layout.z;
+  const rowTop = layout.above;
   const isWall = (row: number) => s.template === 'leanto' && row === 0;
   const stockLen = (id: string) => findSize(cat, id)?.size.a;
-  const rowTop: number[] = rowZ.map((_, r) => {
-    if (isWall(r)) return s.wallHeight;
-    const len = stockLen(s.rowPillars[r]);
-    if (len == null) {
-      warnings.push({ code: 'stock-missing', message: `Row ${ROW_LETTERS[r]} has no pillar size set.`, refs: [] });
-      return 8;
+  // Each row: the shortest pillar in stock that covers above + in ground (extra goes in the ground).
+  const rowInfo: RowInfo[] = rowSpecs.map((spec, r) => {
+    const wanted = spec.inGround ?? s.inGroundDepth;
+    const pick = isWall(r) ? { size: undefined, inGround: 0, short: false } : pickPillar(pillarVariety, rowTop[r], wanted);
+    if (!isWall(r) && pick.short) {
+      warnings.push({
+        code: 'stock-short',
+        message: pick.size
+          ? `Row ${ROW_LETTERS[r]} needs a ${fmtFt(rowTop[r] + wanted)} pillar; the longest is ${fmtFt(pick.size.a)} (only ${fmtFt(Math.max(0, pick.inGround))} in the ground).`
+          : `Row ${ROW_LETTERS[r]}: no pillar size is set up.`,
+        refs: [],
+      });
     }
-    return len - s.inGroundDepth;
+    return {
+      letter: ROW_LETTERS[r],
+      z: round2(rowZ[r]),
+      gap: layout.gap[r],
+      gapSet: layout.gapSet[r],
+      above: rowTop[r],
+      aboveSet: layout.aboveSet[r],
+      inGroundWanted: wanted,
+      inGround: pick.inGround,
+      stockId: pick.size?.id ?? '',
+      stockLength: pick.size?.a ?? 0,
+      short: pick.short,
+      pillars: 0, // filled below
+      pillarsSet: spec.pillars != null,
+      wall: isWall(r),
+      key: isKeyRow(s.template, nRows, r),
+    };
   });
 
   // Cross path from one eave edge to the other (with side overhangs), and the slopes (top → bottom).
@@ -162,8 +189,11 @@ export function generate(design: Design, cat: Catalogue): EngineResult {
   let slopes: Path2[];
   let ridgeRow = -1;
   if (s.template === 'v') {
-    ridgeRow = 1;
-    slopes = [new Path2([rowPts[1], rowPts[0], startPt]), new Path2([rowPts[1], rowPts[2], endPt])];
+    ridgeRow = layout.ridge;
+    slopes = [
+      new Path2([...rowPts.slice(0, ridgeRow + 1).reverse(), startPt]),
+      new Path2([...rowPts.slice(ridgeRow), endPt]),
+    ];
   } else {
     // Single slope / lean-to: one slope from the high side to the low side.
     const pts = [startPt, ...rowPts.slice(hasWall ? 1 : 0), endPt];
@@ -180,13 +210,18 @@ export function generate(design: Design, cat: Catalogue): EngineResult {
   const validIds = new Set<string>();
   rowZ.forEach((z, r) => {
     if (isWall(r)) return;
-    xs.forEach((x, i) => {
+    // Same pillars as the bays give, unless this row has its own count (spread evenly).
+    const want = rowSpecs[r].pillars;
+    const rowXs = want != null && Math.max(2, Math.round(want)) !== xs.length ? evenly(L, Math.max(2, Math.round(want))) : xs;
+    rowInfo[r].pillars = rowXs.length;
+    rowXs.forEach((x, i) => {
       const id = `${ROW_LETTERS[r]}${i + 1}`;
       validIds.add(id);
       const o = design.pillarOverrides[id] ?? {};
-      const stockId = o.stockId ?? s.rowPillars[r];
-      const len = stockLen(stockId) ?? 8;
-      const inGround = o.inGround ?? s.inGroundDepth;
+      const stockId = o.stockId ?? rowInfo[r].stockId;
+      const len = stockLen(stockId) ?? rowInfo[r].stockLength ?? 8;
+      // A different size on one pillar keeps its top level with the row: the difference goes in the ground.
+      const inGround = o.inGround ?? (o.stockId ? round2(len - rowTop[r]) : rowInfo[r].inGround);
       const p: PillarInfo = {
         id,
         row: r,
@@ -240,7 +275,12 @@ export function generate(design: Design, cat: Catalogue): EngineResult {
         layer: 'pillars',
         sizeId: stockId,
         sizeLabel: sizeLabel(f.variety, f.size),
-        installed: `${ids.length} pillars, ${fmtFt(f.size.a - s.inGroundDepth)} above ground`,
+        installed: (() => {
+          const ps = pillars.filter((p) => !p.removed && p.stockId === stockId);
+          const rowsUsed = [...new Set(ps.map((p) => ROW_LETTERS[p.row]))].join(', ');
+          const ups = [...new Set(ps.map((p) => fmtFt(p.aboveGround)))].join(' / ');
+          return `${ids.length} pillars (row ${rowsUsed}), ${ups} above ground`;
+        })(),
         needed: ids.length,
         fromInventory: 0,
         toBuy: ids.length,
@@ -459,8 +499,9 @@ export function generate(design: Design, cat: Catalogue): EngineResult {
     // Strips across the slope: one mat over the whole cross path, or one per part split at a primary row.
     type Strip = { path: Path2; s0: number; s1: number; width: number };
     const oneStrip: Strip[] = [{ path: crossPath, s0: 0, s1: crossPath.length, width: crossPath.length + 2 * edge }];
-    // Split on row B (the ridge on a V, the middle row otherwise). Point 2 of the cross path is row B.
-    const splitS = crossPath.cum[2];
+    // Split on the ridge (V) or the row nearest the middle. Cross path point r + 1 is row r.
+    const splitRow = ridgeRow >= 0 ? ridgeRow : Math.max(1, Math.min(nRows - 2, Math.round((nRows - 1) / 2)));
+    const splitS = crossPath.cum[splitRow + 1];
     const half = s.coverOverlap / 2;
     const splitStrips: Strip[] = [
       { path: crossPath, s0: 0, s1: splitS + half, width: splitS + half + edge },
@@ -470,7 +511,7 @@ export function generate(design: Design, cat: Catalogue): EngineResult {
     const ax1 = x1 + edge;
     // Older saved projects may still say 'one' (now "fewest") or 'split' (removed: now cheapest).
     const fewest = (cfg.acrossSlope as string) === 'fewest' || (cfg.acrossSlope as string) === 'one';
-    const options: Strip[][] = [oneStrip, splitStrips];
+    const options: Strip[][] = nRows >= 3 ? [oneStrip, splitStrips] : [oneStrip];
 
     type Plans = NonNullable<ReturnType<typeof planStrips>>['plans'];
     let best: { strips: Strip[]; plans: Plans; cost: number; count: number } | null = null;
@@ -666,6 +707,8 @@ export function generate(design: Design, cat: Catalogue): EngineResult {
       roofArea: round2(runLen * crossPath.length),
       secondaryLines: secXs.length,
       bindingLines: bindXs.length,
+      rows: rowInfo,
+      ridgeRow,
     },
   };
 }
@@ -693,4 +736,9 @@ export function pickEven(xs: number[], count?: number): number[] {
     from = best + 1;
   }
   return out;
+}
+
+/** n positions spread evenly from 0 to L (both ends included). */
+function evenly(L: number, n: number): number[] {
+  return Array.from({ length: n }, (_, i) => round2((L * i) / (n - 1)));
 }

@@ -1,6 +1,8 @@
 import { useEffect, useRef, type ReactNode } from 'react';
-import { findVariety, sizeLabel, templateRowPillars } from '../engine/catalogue';
-import { fmtFt, ROW_LETTERS } from '../engine/generate';
+import { findVariety, sizeLabel } from '../engine/catalogue';
+import { autoRowCount, defaultRows } from '../engine/rows';
+import { RowsEditor } from './RowsEditor';
+import { fmtFt } from '../engine/generate';
 import type { CoverLayerKey, LayerKey, Settings, TemplateKind } from '../engine/types';
 import { useStore } from '../store/store';
 import { Field, Seg } from './controls';
@@ -56,23 +58,16 @@ export function DesignPanel() {
   const secLines = Math.max(1, result.info.secondaryLines ?? 1);
   const setLayer = useStore((st) => st.setLayer);
   const setPillar = useStore((st) => st.setPillar);
-  const setRowPillar = useStore((st) => st.setRowPillar);
 
   const varietiesOf = (kind: string) => cat.varieties.filter((v) => v.kind === kind);
   const pillarVar = findVariety(cat, s.layers.pillars.varietyId);
   const sel = result.pillars.find((p) => p.id === selected);
 
-  const changeTemplate = (tpl: TemplateKind) => set({ template: tpl, rowPillars: templateRowPillars(tpl, pillarVar) });
-  const changePillarVariety = (id: string) => {
-    const v = findVariety(cat, id);
-    // Keep the same lengths in the new variety where possible.
-    const rowPillars = s.rowPillars.map((sid) => {
-      if (!sid) return sid;
-      const len = pillarVar?.sizes.find((z) => z.id === sid)?.a;
-      return v?.sizes.find((z) => z.a === len)?.id ?? v?.sizes[0]?.id ?? sid;
-    });
-    useStore.getState().setSettings({ rowPillars, layers: { ...s.layers, pillars: { on: true, varietyId: id } } } as Partial<Settings>);
-  };
+  const changeTemplate = (tpl: TemplateKind) =>
+    set({ template: tpl, rows: defaultRows(tpl, autoRowCount(tpl, s.width, s.centreRowPos)), rowsAuto: true });
+  // Pillar sizes are picked per row from the chosen material, so only the material changes here.
+  const changePillarVariety = (id: string) =>
+    useStore.getState().setSettings({ layers: { ...s.layers, pillars: { on: true, varietyId: id } } } as Partial<Settings>);
 
   const varietySelect = (key: Exclude<LayerKey, 'pillars'>, kind: string) => (
     <Field label={t('material')}>
@@ -155,7 +150,6 @@ export function DesignPanel() {
     );
   };
 
-  const rowCount = 3;
   return (
     <div className="panel">
       <Section k="project" title={t('project')}>
@@ -184,7 +178,7 @@ export function DesignPanel() {
                 onChange={(e) => set({ centreRowPos: parseFloat(e.target.value) / s.width })}
               />
               <span dir="ltr">
-                A ↔ B {fmtFt(Math.round(s.centreRowPos * s.width * 2) / 2)}
+                A ↔ {result.info.rows[result.info.ridgeRow]?.letter ?? 'B'} {fmtFt(Math.round(s.centreRowPos * s.width * 2) / 2)}
               </span>
             </div>
           </Field>
@@ -268,25 +262,8 @@ export function DesignPanel() {
           </select>
         </Field>
         <SizeChips varietyId={s.layers.pillars.varietyId} />
-        {Array.from({ length: rowCount }, (_, r) =>
-          s.template === 'leanto' && r === 0 ? (
-            <Field key={r} label={`${t('rowSize')} A`}>
-              <span className="muted">{t('wall')}</span>
-            </Field>
-          ) : (
-            <Field key={r} label={`${t('rowSize')} ${ROW_LETTERS[r]}`}>
-              <select value={s.rowPillars[r]} onChange={(e) => setRowPillar(r, e.target.value)}>
-                {pillarVar?.sizes.filter((z) => z.avail !== 'none' || z.id === s.rowPillars[r]).map((z) => (
-                  <option key={z.id} value={z.id}>
-                    {sizeLabel(pillarVar, z)} → ↑ {fmtFt(z.a - s.inGroundDepth)}
-                  </option>
-                ))}
-              </select>
-            </Field>
-          ),
-        )}
-        <Field label={t('inGround')}>
-          <FtStepper label={t('inGround')} value={s.inGroundDepth} onChange={(inGroundDepth) => set({ inGroundDepth })} max={6} step={0.25} presets={[1.5, 2, 2.5, 3]} />
+        <Field label={t('inGroundAll')}>
+          <FtStepper label={t('inGroundAll')} value={s.inGroundDepth} onChange={(inGroundDepth) => set({ inGroundDepth })} max={6} step={0.25} presets={[1.5, 2, 2.5, 3]} />
         </Field>
         <Field label={t('spacingMode')}>
           <Seg
@@ -325,6 +302,7 @@ export function DesignPanel() {
             ))}
           </div>
         )}
+        <RowsEditor />
       </Section>
 
       <Section k="primary" title={t('primary')} badge={<span className="badge">{result.joins.filter((j) => j.layer === 'primary').length} {t('joins')}</span>}>

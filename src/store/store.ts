@@ -1,3 +1,4 @@
+import { normalizeRows } from '../engine/rows';
 import { create } from 'zustand';
 import { defaultCatalogue, migrateCatalogue, migrateDesign, newDesign } from '../engine/catalogue';
 import { generate } from '../engine/generate';
@@ -35,7 +36,6 @@ interface State {
   setSettings: (patch: Partial<Settings>) => void;
   setLayer: <K extends keyof Settings['layers']>(key: K, patch: Partial<Settings['layers'][K]>) => void;
   setPillar: (id: string, patch: PillarOverride | null) => void;
-  setRowPillar: (row: number, stockId: string) => void;
   undo: () => void;
   redo: () => void;
   select: (id: string | null) => void;
@@ -88,6 +88,7 @@ export const useStore = create<State>((set, get) => {
     const { design, catalogue, past } = get();
     const next = clone(design);
     fn(next);
+    next.settings.rows = normalizeRows(next.settings);
     set({ design: next, past: [...past.slice(-80), design], future: [], result: generate(next, catalogue) });
     persist(get());
   };
@@ -118,15 +119,6 @@ export const useStore = create<State>((set, get) => {
           for (const k of Object.keys(merged) as (keyof PillarOverride)[]) if (merged[k] === undefined) delete merged[k];
           if (Object.keys(merged).length) d.pillarOverrides[id] = merged;
           else delete d.pillarOverrides[id];
-        }
-      }),
-    setRowPillar: (row, stockId) =>
-      change((d) => {
-        d.settings.rowPillars[row] = stockId;
-        // A row-wide size change replaces per-pillar size edits in that row.
-        const letter = 'ABCDE'[row];
-        for (const id of Object.keys(d.pillarOverrides)) {
-          if (id.startsWith(letter) && d.pillarOverrides[id].stockId) delete d.pillarOverrides[id].stockId;
         }
       }),
     undo: () => {

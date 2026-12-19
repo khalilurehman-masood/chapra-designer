@@ -1,3 +1,4 @@
+import { autoRowCount, defaultRows, rowsFromLegacy } from './rows';
 import type { Catalogue, Design, Settings, StockSize, Variety } from './types';
 
 // Sample catalogue so the app works out of the box.
@@ -70,7 +71,8 @@ export const defaultSettings = (): Settings => ({
   width: 20,
   centreRowPos: 0.5,
   wallHeight: 10,
-  rowPillars: ['pw10', 'pw12', 'pw10'],
+  rows: defaultRows('v', 3),
+  rowsAuto: true,
   inGroundDepth: 2,
 
   spacingMode: 'spacing',
@@ -109,19 +111,6 @@ export const newDesign = (name = 'New chapra'): Design => ({
   settings: defaultSettings(),
   pillarOverrides: {},
 });
-
-/** Default pillar stock ids per template, picked from the chosen pillar variety. */
-export function templateRowPillars(template: Settings['template'], v: Variety | undefined): string[] {
-  const by = (len: number) => v?.sizes.find((s) => s.a === len)?.id ?? v?.sizes[0]?.id ?? '';
-  switch (template) {
-    case 'v':
-      return [by(10), by(12), by(10)];
-    case 'single':
-      return [by(12), by(10), by(8)];
-    case 'leanto':
-      return ['', by(10), by(8)]; // row A is the wall
-  }
-}
 
 export function findVariety(cat: Catalogue, id: string): Variety | undefined {
   return cat.varieties.find((v) => v.id === id);
@@ -184,8 +173,15 @@ export function migrateDesign(d: Design): Design {
   if (!s.layers.pankha) s.layers.pankha = { on: true, varietyId: 'pankha-poch', allowedSizes: [], acrossSlope: 'auto' };
   if (s.layers.pillars.varietyId === 'pillar-iron') {
     s.layers.pillars.varietyId = 'pillar-wood';
-    s.rowPillars = s.rowPillars.map((id) => (id.startsWith('pi') ? id.replace(/^pi/, 'pw') : id));
+    if (s.rowPillars) s.rowPillars = s.rowPillars.map((id) => (id.startsWith('pi') ? id.replace(/^pi/, 'pw') : id));
     for (const o of Object.values(d.pillarOverrides)) if (o.stockId?.startsWith('pi')) o.stockId = o.stockId.replace(/^pi/, 'pw');
+  }
+  // One pillar size per row (A, B, C) → rows with their height above ground. Same roof as before.
+  if (!s.rows?.length) {
+    const len = (id: string) => findSize(defaultCatalogue(), id)?.size.a ?? (id ? Number(id.replace(/\D/g, '')) || undefined : undefined);
+    s.rows = rowsFromLegacy(s, len);
+    s.rowsAuto = autoRowCount(s.template, s.width, s.centreRowPos) === s.rows.length;
+    delete s.rowPillars;
   }
   return d;
 }
